@@ -73,6 +73,8 @@ Expect progress output as the CLI reads your library and writes CSV files into `
 Get-ChildItem ./exports/Playlists -Recurse -Filter *.csv
 ```
 
+Every export requires a new `--out` directory. `./exports` works for the first run; a repeat must use a different path, since an existing directory or file is refused before authentication. An interrupted or incomplete run is never removed or reclaimed automatically.
+
 If a category is empty, `tidal-sync` writes no file for it.
 
 7. Log out (optional):

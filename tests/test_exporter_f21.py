@@ -109,6 +109,7 @@ async def test_session_mixes_result_flows_into_all_stations(
         fetch_items_coro: Any,
         log_type: str,
         allocator: Any,
+        **_kwargs: Any,
     ) -> int:
         written.append(name)
         return 0
@@ -165,6 +166,7 @@ async def test_favourites_mixes_and_radios_are_both_fetched(
         fetch_items_coro: Any,
         log_type: str,
         allocator: Any,
+        **_kwargs: Any,
     ) -> int:
         serialised.append(name)
         return 0

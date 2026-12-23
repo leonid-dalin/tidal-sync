@@ -133,16 +133,16 @@ async def fetch_folder_playlists(session: tidalapi.Session, folder_id: str) -> l
 
 
 async def build_playlist_folder_map(session: tidalapi.Session) -> dict[str, str]:
-    """Maps normalised playlist UUID -> sanitised parent folder name."""
-    folder_map: dict[str, str] = {}
-    try:
-        for folder_id, folder_name in await fetch_v2_folders(session):
-            safe_name = sanitize_filename(folder_name)
-            for pl_uuid in await fetch_folder_playlists(session, folder_id):
-                folder_map[normalises_playlist_id(pl_uuid)] = safe_name
-    except Exception as e:
-        logger.warning("Could not construct folder map from V2 API: {error}", error=repr(e))
+    """Maps normalised playlist UUID -> sanitised parent folder name.
 
+    A failed V2 read propagates so export can mark the run incomplete instead
+    of writing a folderless backup that looks complete.
+    """
+    folder_map: dict[str, str] = {}
+    for folder_id, folder_name in await fetch_v2_folders(session):
+        safe_name = sanitize_filename(folder_name)
+        for pl_uuid in await fetch_folder_playlists(session, folder_id):
+            folder_map[normalises_playlist_id(pl_uuid)] = safe_name
     return folder_map
 
 

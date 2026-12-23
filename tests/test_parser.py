@@ -89,8 +89,10 @@ def test_unknown_encoding_branch_raises_instead_of_returning_empty():
     import tidal_sync.engine.parser as parser_module
 
     source = Path(parser_module.__file__).read_text(encoding="utf-8")
-    func_match = re.search(r"def parse_csv\b.*?(?=\ndef |\nclass |\Z)", source, flags=re.DOTALL)
-    assert func_match, "parse_csv body not found"
+    func_match = re.search(
+        r"def parse_csv_bytes\b.*?(?=\ndef |\nclass |\Z)", source, flags=re.DOTALL
+    )
+    assert func_match, "parse_csv_bytes body not found"
     body = func_match.group(0)
     assert "return []" not in body, f"parse_csv still returns an empty list:\n{body}"
     assert "raise BackupFileError" in body

@@ -41,6 +41,7 @@ from .domain.enums import ClearTarget, FavoriteKind
 from .domain.exceptions import TidalAuthenticationError, TidalSyncError
 from .domain.results import UploadOutcome
 from .engine import curation
+from .engine.backup_manifest import ExportReport
 from .engine.exporter import (
     export_algorithmic_mixes_to_disk,
     export_user_favourites_to_disk,
@@ -128,11 +129,13 @@ def import_data(
         session = get_session(profile)
         setup_audit_logging(Path("./import_reports"))
         try:
-            asyncio.run(
+            failed_files = asyncio.run(
                 import_collection_from_disk(session, target_path, target_playlist_name=name)
             )
         finally:
             stop_audit_logging()
+        if failed_files:
+            raise typer.Exit(1)
     except TidalAuthenticationError as e:
         console.print(f"[bold red]Authentication Failed:[/bold red] {e}")
         raise typer.Exit(1) from e
@@ -143,9 +146,9 @@ def import_data(
 
 @app.command(name="export")
 def export_all(
-    output_dir: Annotated[Path, typer.Option("--out", "-o", help="Output directory")] = Path(
-        "./exports"
-    ),
+    output_dir: Annotated[
+        Path, typer.Option("--out", "-o", help="New output directory; must not exist yet")
+    ] = Path("./exports"),
     profile: Annotated[
         str, typer.Option("--profile", "-p", help="Which account profile to export from")
     ] = "default",
@@ -156,21 +159,35 @@ def export_all(
     Generates a categorised folder structure for playlists, liked tracks,
     albums, and followed artists at the specified output path.
 
+    The default is ./exports for a first run. A repeat export requires a new
+    --out path; an existing directory or file is refused before authentication.
+
     Args:
-        output_dir (Path): The directory where the backup will be stored.
+        output_dir (Path): The new directory where the backup will be stored.
         profile (str): The authentication profile to export from.
     """
+    try:
+        output_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as e:
+        console.print(
+            f"[bold red]Output directory already exists: {output_dir}. "
+            "Choose a new --out path.[/bold red]"
+        )
+        raise typer.Exit(1) from e
+
+    report = ExportReport(root=output_dir)
 
     async def run_exports():
         async with asyncio.TaskGroup() as tg:
-            tg.create_task(export_user_playlists_to_disk(session, output_dir))
-            tg.create_task(export_user_favourites_to_disk(session, output_dir))
-            tg.create_task(export_algorithmic_mixes_to_disk(session, output_dir))
+            tg.create_task(export_user_playlists_to_disk(session, output_dir, report))
+            tg.create_task(export_user_favourites_to_disk(session, output_dir, report))
+            tg.create_task(export_algorithmic_mixes_to_disk(session, output_dir, report))
 
     try:
         session = get_session(profile)
         setup_audit_logging(output_dir / "reports")
         asyncio.run(run_exports())
+        manifest = report.save(output_dir)
     except TidalAuthenticationError as e:
         console.print(f"[bold red]Authentication Failed:[/bold red] {e}")
         raise typer.Exit(1) from e
@@ -179,6 +196,24 @@ def export_all(
         raise typer.Exit(1) from e
     finally:
         stop_audit_logging()
+
+    label = "Export incomplete" if report.incomplete else "Export complete"
+    tone = "red" if report.incomplete else "green"
+    console.print(f"\n[bold {tone}]{label}: {len(report.written)} file(s) this run[/bold {tone}]")
+    for entry in report.written:
+        console.print(f"  [dim]{entry.path}[/dim]")
+    if report.empty:
+        console.print(f"[yellow]Empty ({len(report.empty)}):[/yellow] {', '.join(report.empty)}")
+    console.print(f"[dim]Run record: {manifest.name} (run {report.run_id})[/dim]")
+    if report.failed:
+        console.print(f"[bold red]Export incomplete: {len(report.failed)} failure(s)[/bold red]")
+        for detail in report.failed:
+            console.print(f"  [red]{detail}[/red]")
+        console.print(
+            "[yellow]Files written by this run are listed above; "
+            "other CSVs were left untouched.[/yellow]"
+        )
+        raise typer.Exit(1)
 
 
 @app.command()

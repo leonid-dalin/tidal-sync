@@ -329,6 +329,25 @@ def parse_csv_text[T: BaseModel](content: str, model_class: type[T], label: str)
     return items
 
 
+def parse_csv_bytes[T: BaseModel](content: bytes, model_class: type[T], label: str) -> list[T]:
+    """Decode raw CSV bytes and validate them against ``model_class``.
+
+    Takes bytes rather than a path so a restore can parse the exact payload it
+    verified against the run record, even if the file changed on disk since.
+    """
+    encodings = ["utf-8-sig", "cp1252", "latin-1"]
+    decoded = ""
+    for encoding in encodings:
+        try:
+            decoded = content.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            if encoding == encodings[-1]:
+                logger.error("Failed to decode CSV", file=label, error="Unknown encoding")
+                raise BackupFileError(f"{label}: unknown encoding") from None
+    return parse_csv_text(decoded, model_class, label)
+
+
 def parse_csv[T: BaseModel](file_path: Path, model_class: type[T]) -> list[T]:
     """
     Reads, decodes, and validates a CSV file into strongly typed objects.
@@ -346,20 +365,5 @@ def parse_csv[T: BaseModel](file_path: Path, model_class: type[T]) -> list[T]:
     Returns:
         list[T]: A list of validated model instances.
     """
-    encodings = ["utf-8-sig", "cp1252", "latin-1"]
-    content = ""
-
-    for encoding in encodings:
-        try:
-            with open(file_path, encoding=encoding) as f:
-                content = f.read()
-                break
-        except UnicodeDecodeError:
-            if encoding == encodings[-1]:
-                logger.error("Failed to decode CSV", file=file_path.name, error="Unknown encoding")
-                raise BackupFileError(f"{file_path.name}: unknown encoding") from None
-            continue
-
-    # Every fallback encoding accepts nearly any byte sequence, so a corrupt
-    # file decodes to garbage instead of raising.
-    return parse_csv_text(content, model_class, file_path.name)
+    content = file_path.read_bytes()
+    return parse_csv_bytes(content, model_class, file_path.name)

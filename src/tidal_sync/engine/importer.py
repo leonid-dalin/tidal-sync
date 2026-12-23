@@ -25,6 +25,7 @@ fallbacks, and orchestrates the upload queues.
 """
 
 import asyncio
+import hashlib
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,22 +33,77 @@ import tidalapi
 from loguru import logger
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 
-from ..domain.exceptions import TidalTransientError
+from ..domain.exceptions import TidalSyncError, TidalTransientError
 from ..domain.models import AlbumRow, ArtistRow, TrackRow
 from ..domain.protocols import TidalUser
 from ..domain.results import UploadOutcome
+from .backup_manifest import BackupEntry, load_manifest
 from .folders import assign_playlist_to_v2_folder, ensure_v2_folder_exists
 from .match_policy import decide
 from .network import CHUNK_SIZE, execute_network, fetch_all_async
 from .output import console
-from .parser import parse_csv
+from .parser import normalises_playlist_id, parse_csv, parse_csv_bytes
 from .upload_recovery import upload_batch_with_recovery
 from .workers import ImportStats, run_matching_tasks_async
+
+_EXPORT_ONLY_FILE = "Blocked Artists.csv"
+_EXPORT_ONLY_KIND = "blocked_artists"
+_MIX_FOLDERS = ("Mixes & Radios", "Mixes and Radios")
+_SOURCE_MARKER_PREFIX = "Imported via tidal-sync <3 | source:"
+
+
+def _source_description(source_id: str) -> str:
+    return f"{_SOURCE_MARKER_PREFIX}{normalises_playlist_id(source_id)}"
+
+
+def _read_verified_files(
+    base: Path, entries: list[BackupEntry]
+) -> tuple[list[str], dict[str, bytes]]:
+    problems: list[str] = []
+    payloads: dict[str, bytes] = {}
+    for entry in entries:
+        path = base / entry.path
+        if not path.is_file():
+            problems.append(f"{entry.path}: listed file is missing")
+            continue
+        payload = path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != entry.sha256:
+            problems.append(f"{entry.path}: file bytes do not match the run record")
+            continue
+        payloads[entry.path] = payload
+    return problems, payloads
+
+
+def _verify_manifest_files(base: Path, entries: list[BackupEntry]) -> list[str]:
+    problems, _ = _read_verified_files(base, entries)
+    return problems
+
+
+def _legacy_folder_name(file_path: Path) -> str | None:
+    if file_path.parent.name in _MIX_FOLDERS:
+        return "Mixes & Radios"
+    if file_path.parent.parent.name == "Playlists":
+        return file_path.parent.name
+    return None
+
+
+def _legacy_kind(file_path: Path) -> str:
+    if file_path.name == "Liked Songs.csv":
+        return "liked_songs"
+    if file_path.name == "Liked Albums.csv":
+        return "liked_albums"
+    if file_path.name == "Followed Artists.csv":
+        return "followed_artists"
+    if file_path.name == _EXPORT_ONLY_FILE:
+        return _EXPORT_ONLY_KIND
+    if file_path.parent.name in _MIX_FOLDERS:
+        return "mix"
+    return "playlist"
 
 
 async def import_collection_from_disk(
     session: tidalapi.Session, target_path: Path, target_playlist_name: str | None = None
-) -> None:
+) -> list[str]:
     """
     Coordinates the bulk ingestion of metadata into the authenticated account.
 
@@ -61,21 +117,58 @@ async def import_collection_from_disk(
         target_playlist_name (str | None): An optional override for the destination name.
     """
     stats = ImportStats()
+    failed_files: list[str] = []
     logger.bind(audit=True).info("Import Job Started", target=str(target_path))
 
     if target_path.is_file():
         if target_path.suffix.lower() == ".csv":
+            if _legacy_kind(target_path) == _EXPORT_ONLY_KIND:
+                console.print("[yellow]Skipping export-only file: Blocked Artists.csv[/yellow]")
+                return []
             await resolve_and_import_playlist(session, target_path, target_playlist_name, stats)
         else:
             logger.error("Skipped non-CSV file", path=str(target_path))
 
     elif target_path.is_dir():
         console.print(f"[bold cyan]Scanning directory:[/bold cyan] {target_path}\n")
-        failed_files: list[str] = []
+        manifest = load_manifest(target_path)
+        items: list[tuple[Path, BackupEntry | None, bytes | None]]
 
-        for file_path in sorted(target_path.rglob("*.csv")):
+        if manifest is not None:
+            entries = [BackupEntry.from_dict(item) for item in manifest["files"]]
+            listed = {(target_path / entry.path).resolve() for entry in entries}
+            for stale in sorted(target_path.rglob("*.csv")):
+                if stale.resolve() not in listed:
+                    rel = stale.relative_to(target_path)
+                    console.print(f"[yellow]Skipping file from an earlier run: {rel}[/yellow]")
+            problems = _verify_manifest_files(target_path, entries)
+            payloads: dict[str, bytes] = {}
+            if not problems:
+                problems, payloads = _read_verified_files(target_path, entries)
+            if problems:
+                console.print(
+                    f"\n[bold red]{len(problems)} listed file(s) are missing or changed:[/bold red]"
+                )
+                for detail in problems:
+                    failed_files.append(detail)
+                    console.print(f"  [red]{detail}[/red]")
+                items = []
+            else:
+                items = [
+                    (target_path / entry.path, entry, payloads[entry.path]) for entry in entries
+                ]
+        else:
+            items = [(file_path, None, None) for file_path in sorted(target_path.rglob("*.csv"))]
+
+        for file_path, entry, data in items:
+            if (entry.kind if entry else _legacy_kind(file_path)) == _EXPORT_ONLY_KIND:
+                rel = file_path.relative_to(target_path)
+                console.print(f"[yellow]Skipping export-only file: {rel}[/yellow]")
+                continue
             try:
-                await resolve_and_import_playlist(session, file_path, None, stats)
+                await resolve_and_import_playlist(
+                    session, file_path, None, stats, entry=entry, data=data
+                )
             except Exception as e:
                 failed_files.append(f"{file_path.name}: {e}")
                 logger.error("Import failed for {file}", file=file_path.name, error=repr(e))
@@ -93,42 +186,45 @@ async def import_collection_from_disk(
     console.print(f"  • {stats.failed} items failed (could not be found on Tidal)")
     console.print("  • Detailed machine-readable log: [underline]import_reports/[/underline]")
 
+    return failed_files
+
 
 async def resolve_and_import_playlist(
-    session: tidalapi.Session, file_path: Path, fallback_name: str | None, stats: ImportStats
+    session: tidalapi.Session,
+    file_path: Path,
+    fallback_name: str | None,
+    stats: ImportStats,
+    entry: BackupEntry | None = None,
+    data: bytes | None = None,
 ) -> None:
     """
     Routes a specific CSV file to its appropriate category importer.
 
-    Inspects the file's name to categorise the payload (e.g., routing
-    'Liked Songs.csv' to the favourites importer). If the file does not
-    match a known system category, it defaults to standard track processing
-    and attempts to deduce its V2 folder location from the directory tree.
+    A backup record entry supplies collection kind and identity directly.
+    Without one, the file name and parent directory provide the legacy
+    inference for older backups.
 
     Args:
         session (tidalapi.Session): The authenticated Tidal session.
         file_path (Path): The exact CSV file to process.
         fallback_name (str | None): The user-provided playlist name override, if any.
         stats (ImportStats): The shared session statistics counter.
+        entry (BackupEntry | None): Collection record from the backup manifest.
     """
-    filename = file_path.name
-    parent_name = file_path.parent.name
-    folder_name = None
+    kind = entry.kind if entry else _legacy_kind(file_path)
+    if kind == _EXPORT_ONLY_KIND:
+        console.print(f"[yellow]Skipping export-only file: {file_path.name}[/yellow]")
+        return
+    folder_name = entry.folder if entry else _legacy_folder_name(file_path)
+    p_name = fallback_name or (entry.name if entry else file_path.stem)
 
-    if parent_name in ["Mixes & Radios", "Mixes and Radios"]:
-        folder_name = "Mixes & Radios"
-    elif file_path.parent.parent.name == "Playlists":
-        folder_name = parent_name
-
-    # Routing logic (assuming other importers are defined here)
-    if filename == "Liked Songs.csv":
-        await import_tracks_category_async(session, file_path, stats, is_favorites=True)
-    elif filename == "Liked Albums.csv":
-        await import_albums_async(session, file_path, stats)
-    elif filename == "Followed Artists.csv":
-        await import_artists_async(session, file_path, stats)
+    if kind == "liked_songs":
+        await import_tracks_category_async(session, file_path, stats, is_favorites=True, data=data)
+    elif kind == "liked_albums":
+        await import_albums_async(session, file_path, stats, data=data)
+    elif kind == "followed_artists":
+        await import_artists_async(session, file_path, stats, data=data)
     else:
-        p_name = fallback_name or file_path.stem
         await import_tracks_category_async(
             session,
             file_path,
@@ -136,6 +232,10 @@ async def resolve_and_import_playlist(
             is_favorites=False,
             playlist_name=p_name,
             folder_name=folder_name,
+            source_playlist_id=entry.playlist_id if entry else None,
+            empty_rows=bool(entry and entry.rows == 0),
+            allow_duplicates=entry is not None,
+            data=data,
         )
 
 
@@ -224,6 +324,10 @@ async def import_tracks_category_async(
     is_favorites: bool = False,
     playlist_name: str | None = None,
     folder_name: str | None = None,
+    source_playlist_id: str | None = None,
+    empty_rows: bool = False,
+    allow_duplicates: bool = False,
+    data: bytes | None = None,
 ) -> None:
     """
     Translates local track metadata into UUIDs and orchestrates batch uploads.
@@ -233,7 +337,13 @@ async def import_tracks_category_async(
     Tidal UUIDs, groups them into safe payload sizes, and hands them off to
     the fault recovery engine to manage the network uploads.
     """
-    tracks = await asyncio.to_thread(parse_csv, file_path, TrackRow)
+    if empty_rows:
+        tracks = []
+    elif data is not None:
+        tracks = parse_csv_bytes(data, TrackRow, file_path.name)
+    else:
+        tracks = await asyncio.to_thread(parse_csv, file_path, TrackRow)
+    expected_description = _source_description(source_playlist_id) if source_playlist_id else None
 
     initial_added = stats.added
     initial_skipped = stats.skipped
@@ -243,7 +353,8 @@ async def import_tracks_category_async(
     dest_name = "Liked Songs" if is_favorites else playlist_name
     console.print(f"\n[cyan]Importing Tracks to:[/cyan] {dest_name}")
 
-    existing_track_ids = set()
+    existing_track_ids: set[str] = set()
+    existing_order: list[str] = []
     playlist = None
 
     # 1. Deduplication and target acquisition
@@ -256,25 +367,44 @@ async def import_tracks_category_async(
             existing_track_ids = {str(t.id) for t in await fetch_all_async(favorites.tracks)}
         elif not is_favorites and playlist_name:
             existing_playlists = await fetch_all_async(user.playlists)
-            playlist = next((p for p in existing_playlists if p.name == playlist_name), None)
+            if expected_description:
+                matches = [
+                    p
+                    for p in existing_playlists
+                    if getattr(p, "description", "") == expected_description
+                ]
+                if len(matches) > 1:
+                    raise TidalSyncError(
+                        f"ambiguous source identity for '{playlist_name}': {expected_description}"
+                    )
+                playlist = matches[0] if matches else None
+            else:
+                playlist = next((p for p in existing_playlists if p.name == playlist_name), None)
 
             if playlist:
-                existing_track_ids = {str(t.id) for t in await fetch_all_async(playlist.tracks)}
+                existing_order = [str(t.id) for t in await fetch_all_async(playlist.tracks)]
+                existing_track_ids = set(existing_order)
             else:
-                playlist = await execute_network(
-                    user.create_playlist, playlist_name, "Imported via tidal-sync <3"
-                )
+                description = expected_description or "Imported via tidal-sync <3"
+                playlist = await execute_network(user.create_playlist, playlist_name, description)
 
             if folder_name and playlist:
                 folder_id = await ensure_v2_folder_exists(session, folder_name)
-                if folder_id:
-                    await assign_playlist_to_v2_folder(session, playlist.id, folder_id)
+                if folder_id is None or not await assign_playlist_to_v2_folder(
+                    session, playlist.id, folder_id
+                ):
+                    raise TidalSyncError(
+                        f"could not place playlist '{playlist_name}' in folder '{folder_name}'"
+                    )
 
     track_ids_to_add: list[str] = []
     staged_tracks_map: dict[str, TrackRow] = {}
 
     # 2. Metadata translation
-    async def _resolve_track_metadata_to_id(track: TrackRow) -> None:
+    resolved_by_index: list[str | None] = [None] * len(tracks)
+
+    async def _resolve_track_metadata_to_id(indexed: tuple[int, TrackRow]) -> None:
+        idx, track = indexed
         try:
             matched_id = await resolve_track_to_id(
                 session,
@@ -299,13 +429,21 @@ async def import_tracks_category_async(
             "ISRC mismatch & Text fallback failed" if track.isrc else "Text search failed"
         )
         if matched_id:
-            # Last writer wins on the source-row mapping. decide() already
-            # deduplicates the id against existing_track_ids under the stats
-            # lock, so the id is uploaded once, but a sibling resolving to the
-            # same id still overwrites the stored TrackRow. A later
-            # dropped-track audit line names that sibling, not the row that
-            # won the upload slot.
             staged_tracks_map[matched_id] = track
+
+        if allow_duplicates:
+            resolved_by_index[idx] = matched_id
+            if not matched_id:
+                await stats.add_failed()
+                logger.bind(audit=True).warning(
+                    "Failed to Match",
+                    type="Track",
+                    name=track.track_name,
+                    artist=track.artist_name,
+                    source=file_path.name,
+                    reason=failure_reason,
+                )
+            return
 
         await decide(
             matched_id,
@@ -321,8 +459,19 @@ async def import_tracks_category_async(
         )
 
     await run_matching_tasks_async(
-        f"Matching {len(tracks)} tracks...", tracks, _resolve_track_metadata_to_id
+        f"Matching {len(tracks)} tracks...",
+        list(enumerate(tracks)),
+        _resolve_track_metadata_to_id,
     )
+
+    if allow_duplicates:
+        resolved = [tid for tid in resolved_by_index if tid is not None]
+        if existing_order != resolved[: len(existing_order)]:
+            raise TidalSyncError(
+                f"cannot restore playlist '{playlist_name}' in source order: "
+                "existing tracks do not match the backup prefix"
+            )
+        track_ids_to_add.extend(resolved[len(existing_order) :])
 
     # 3. Fault-tolerant batch uploading
     if track_ids_to_add:
@@ -372,7 +521,7 @@ async def import_tracks_category_async(
 
 
 async def import_albums_async(
-    session: tidalapi.Session, file_path: Path, stats: ImportStats
+    session: tidalapi.Session, file_path: Path, stats: ImportStats, data: bytes | None = None
 ) -> None:
     """
     Matches and saves albums to the user's 'Liked Albums' collection.
@@ -381,7 +530,11 @@ async def import_albums_async(
     existing liked albums to prevent duplicate network calls. Executes
     the search and addition operations concurrently.
     """
-    albums = await asyncio.to_thread(parse_csv, file_path, AlbumRow)
+    albums = (
+        parse_csv_bytes(data, AlbumRow, file_path.name)
+        if data is not None
+        else await asyncio.to_thread(parse_csv, file_path, AlbumRow)
+    )
 
     user = cast(TidalUser, cast(object, session.user))
 
@@ -435,7 +588,7 @@ async def import_albums_async(
 
 
 async def import_artists_async(
-    session: tidalapi.Session, file_path: Path, stats: ImportStats
+    session: tidalapi.Session, file_path: Path, stats: ImportStats, data: bytes | None = None
 ) -> None:
     """Matches and saves artists to the user's followed artists.
 
@@ -444,7 +597,11 @@ async def import_artists_async(
     users/{user_id}/blocks/artists/{artist_id}, see curation.unblock_artists),
     so a future import is in scope, just not built today.
     """
-    artists = await asyncio.to_thread(parse_csv, file_path, ArtistRow)
+    artists = (
+        parse_csv_bytes(data, ArtistRow, file_path.name)
+        if data is not None
+        else await asyncio.to_thread(parse_csv, file_path, ArtistRow)
+    )
 
     user = cast(TidalUser, cast(object, session.user))
 

@@ -107,14 +107,19 @@ uv run tidal-sync profiles
 uv run tidal-sync login --profile default
 ```
 
-3. Export to a fresh dated folder beside your first backup, replacing the date with the day you run it:
+3. Use a new folder for every backup, even when two runs happen on the same day. Refuse to reuse an existing folder, or add a time suffix such as `_173000`, then export and check the CSVs under that same path:
 
 ```powershell
+if (Test-Path ./exports-2026-12-23) {
+    throw "That folder exists. Choose a new name such as ./exports-2026-12-23_173000."
+}
 uv run tidal-sync export --out ./exports-2026-12-23 --profile default
 Get-ChildItem ./exports-2026-12-23/Playlists -Recurse -Filter *.csv
 ```
 
-Do not take an old CSV in a reused folder as proof of the latest export. In this version, a failed category read can leave the earlier CSVs untouched while the command still exits 0, so a file in `.\exports` may be from your first backup. A new dated folder keeps each run separate.
+For a second backup on the same day, use `./exports-2026-12-23_173000` in both the `--out` value and the `Get-ChildItem` path, so the CSV check reads the folder you just exported.
+
+Do not take a CSV in a reused folder as proof of the latest export. A reused folder can still contain files from an earlier backup, and a partial export can replace some CSVs while leaving others from the previous run. Use a fresh folder for every backup and inspect the CSVs under that exact folder.
 
 ## Contributor setup
 

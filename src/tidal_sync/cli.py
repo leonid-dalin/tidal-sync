@@ -129,11 +129,13 @@ def import_data(
         session = get_session(profile)
         setup_audit_logging(Path("./import_reports"))
         try:
-            asyncio.run(
+            failed_files = asyncio.run(
                 import_collection_from_disk(session, target_path, target_playlist_name=name)
             )
         finally:
             stop_audit_logging()
+        if failed_files:
+            raise typer.Exit(1)
     except TidalAuthenticationError as e:
         console.print(f"[bold red]Authentication Failed:[/bold red] {e}")
         raise typer.Exit(1) from e

@@ -35,7 +35,7 @@ from loguru import logger
 from ..domain.protocols import TidalUser
 from .backup_manifest import ExportReport
 from .folders import build_playlist_folder_map
-from .network import execute_network, fetch_all_async, fetch_blocked_artists
+from .network import execute_network, fetch_all_async, fetch_blocked_artists_strict
 from .output import console
 from .parser import (
     UniquePathAllocator,
@@ -169,7 +169,7 @@ async def export_user_favourites_to_disk(
 
     async def _export_blocked():
         try:
-            blocked = await execute_network(fetch_blocked_artists, session)
+            blocked = await execute_network(fetch_blocked_artists_strict, session)
             if not blocked:
                 if report is not None:
                     report.empty.append("Blocked Artists")

@@ -87,6 +87,13 @@ async def test_one_failing_collection_does_not_cancel_the_others(tmp_path, capsy
     def session_with(collections):
         session = type("S", (), {})()
         session.user = type("U", (), {"playlists": lambda self: collections})()
+
+        class _Request:
+            def request(self, *a, **k):
+                return type("R", (), {"json": lambda self: {"items": []}})()
+
+        session.request = _Request()
+        session.config = type("C", (), {"api_v2_location": "fixture"})()
         return session
 
     good_one = Collection(name="First")

@@ -25,6 +25,7 @@ supporting older directories written before the record existed.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -37,7 +38,7 @@ import orjson
 from ..domain.exceptions import BackupFileError
 
 MANIFEST_NAME = ".tidal-sync-manifest.json"
-_MANIFEST_VERSION = 1
+_MANIFEST_VERSION = 2
 
 
 @dataclass
@@ -46,6 +47,7 @@ class BackupEntry:
     kind: str
     name: str
     rows: int
+    sha256: str
     playlist_id: str | None = None
     folder: str | None = None
 
@@ -59,11 +61,15 @@ class BackupEntry:
             path = Path(raw_path)
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError("path must stay inside the backup directory")
+            digest = str(data["sha256"])
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest.lower()):
+                raise ValueError("invalid content digest")
             return cls(
                 path=raw_path,
                 kind=str(data["kind"]),
                 name=str(data["name"]),
                 rows=int(data["rows"]),
+                sha256=digest.lower(),
                 playlist_id=(
                     str(data["playlist_id"]) if data.get("playlist_id") is not None else None
                 ),
@@ -106,6 +112,7 @@ class ExportReport:
                 kind=kind,
                 name=name,
                 rows=rows,
+                sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                 playlist_id=playlist_id,
                 folder=folder,
             )

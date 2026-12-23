@@ -389,3 +389,128 @@ def _execute_apply_through(box: dict[str, list[list[str]]]):
         return ApplyOutcome(blocked=blocked, unblocked=unblocked)
 
     return _execute_apply
+
+
+@pytest.fixture
+def prune_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, list[list[str]]]:
+    from datetime import UTC, datetime
+
+    from tidal_sync.engine import filterlist_apply, filterlist_store
+
+    box: dict[str, list[list[str]]] = {"block_calls": [], "unblock_calls": []}
+    monkeypatch.setattr(filterlist_store, "STORE_DIR", tmp_path / "filter_lists")
+    stamp = datetime.now(UTC).isoformat()
+    subs = [
+        Subscription(
+            name="first",
+            source="https://example.test/first.txt",
+            format="txt",
+            last_fetched=stamp,
+        ),
+        Subscription(
+            name="second",
+            source="https://example.test/second.txt",
+            format="txt",
+            last_fetched=stamp,
+        ),
+    ]
+    monkeypatch.setattr(cli_blocklist, "load_subscriptions", lambda: subs)
+    monkeypatch.setattr(cli_blocklist, "get_session", lambda profile="default": FakeSession())
+
+    cache_dir = tmp_path / "filter_lists" / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "first.txt").write_text("11\n", encoding="utf-8")
+    (cache_dir / "second.txt").write_text("22\n", encoding="utf-8")
+
+    async def _fetch_blocked(session: object) -> list[tuple[str, str]]:
+        return [("11", "Eleven"), ("22", "TwentyTwo"), ("33", "ThirtyThree")]
+
+    async def _block(session: object, ids: list[str]) -> UploadOutcome:
+        box["block_calls"].append(list(ids))
+        return UploadOutcome(applied=list(ids), rejected=[])
+
+    async def _unblock(session: object, ids: list[str]) -> UploadOutcome:
+        box["unblock_calls"].append(list(ids))
+        return UploadOutcome(applied=list(ids), rejected=[])
+
+    monkeypatch.setattr(filterlist_apply, "fetch_blocked_artists_named", _fetch_blocked)
+    monkeypatch.setattr(filterlist_apply, "block_artists", _block)
+    monkeypatch.setattr(filterlist_apply, "unblock_artists", _unblock)
+    return box
+
+
+def test_missing_subscription_cache_refuses_prune_without_writes(
+    prune_setup: dict[str, list[list[str]]], tmp_path: Path
+) -> None:
+    box = prune_setup
+    (tmp_path / "filter_lists" / "cache" / "first.txt").unlink()
+    (tmp_path / "filter_lists" / "cache" / "second.txt").write_text("22\n44\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["blocklist", "apply", "--prune", "--force"])
+
+    assert result.exit_code == 1, result.output
+    assert box["unblock_calls"] == [], "an unreadable subscription must produce zero unblocks"
+    assert box["block_calls"] == [], "prune must exit before any writes"
+
+
+def test_missing_subscription_cache_never_offers_unblock(
+    prune_setup: dict[str, list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    box = prune_setup
+    (tmp_path / "filter_lists" / "cache" / "first.txt").unlink()
+    prompt_calls: list[list[tuple[str, str]]] = []
+
+    def _prompt(candidates: list[tuple[str, str]], *, force: bool) -> list[str]:
+        prompt_calls.append(list(candidates))
+        return [tid for tid, _name in candidates]
+
+    monkeypatch.setattr(cli_blocklist, "prompt_unblock", _prompt)
+
+    result = runner.invoke(app, ["blocklist", "apply"])
+
+    assert result.exit_code == 1, result.output
+    assert prompt_calls == [], "an incomplete plan must not offer unblock candidates"
+    assert box["unblock_calls"] == []
+
+
+def test_dry_run_flags_incomplete_plan_and_exits_one(
+    prune_setup: dict[str, list[list[str]]], tmp_path: Path
+) -> None:
+    box = prune_setup
+    (tmp_path / "filter_lists" / "cache" / "first.txt").unlink()
+
+    result = runner.invoke(app, ["blocklist", "apply", "--dry-run", "--prune", "--force"])
+
+    assert result.exit_code == 1, result.output
+    assert "incomplete" in result.output.lower()
+    assert box["unblock_calls"] == []
+    assert box["block_calls"] == []
+
+
+def test_plain_dry_run_flags_incomplete_plan_and_exits_one(
+    prune_setup: dict[str, list[list[str]]], tmp_path: Path
+) -> None:
+    box = prune_setup
+    (tmp_path / "filter_lists" / "cache" / "first.txt").unlink()
+    (tmp_path / "filter_lists" / "cache" / "second.txt").write_text("22\n44\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["blocklist", "apply", "--dry-run"])
+
+    assert result.exit_code == 1, result.output
+    assert "incomplete" in result.output.lower()
+    assert box["unblock_calls"] == []
+    assert box["block_calls"] == []
+
+
+def test_intact_caches_unblock_only_the_unlisted_artist(
+    prune_setup: dict[str, list[list[str]]],
+) -> None:
+    box = prune_setup
+
+    result = runner.invoke(app, ["blocklist", "apply", "--prune", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert box["unblock_calls"] == [["33"]]
+    assert box["block_calls"] == []

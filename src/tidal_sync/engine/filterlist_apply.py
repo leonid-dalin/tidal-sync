@@ -128,7 +128,9 @@ async def plan_apply(
     the cap, the ``block_artists`` call and the ``unblock_artists``
     call, lives in ``execute_apply``. Splitting them keeps the rail in
     the CLI honest: there is no path through the engine that bypasses
-    the CLI's confirmation prompt.
+    the CLI's confirmation prompt. When any subscription cannot be read,
+    ``unlisted`` is empty because the union is incomplete and no id can
+    safely be classified as unblockable.
     """
     stamp = now_iso()
 
@@ -185,11 +187,13 @@ async def plan_apply(
             to_block.append((tidal_id, name_for_id[tidal_id]))
 
     union_id_set = set(order)
-    unlisted: list[tuple[str, str]] = [
-        (bid, blocked_names.get(bid, ""))
-        for bid, _name in order_of_blocked
-        if bid not in union_id_set
-    ]
+    unlisted: list[tuple[str, str]] = []
+    if not errors:
+        unlisted = [
+            (bid, blocked_names.get(bid, ""))
+            for bid, _name in order_of_blocked
+            if bid not in union_id_set
+        ]
 
     return ApplyPlan(
         to_block=to_block,

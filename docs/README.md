@@ -8,7 +8,7 @@
 
 | Document | Scope | Read by |
 | --- | --- | --- |
-| [getting-started.md](getting-started.md) | Installation, authentication, basic export and import workflows, and common troubleshooting. | new contributor, operator |
+| [getting-started.md](getting-started.md) | Windows onboarding: Git for Windows, uv, login, first backup, and troubleshooting. | new user, new contributor |
 | [architecture.md](architecture.md) | The layered module layout, the role of each core and engine module, and the three-layer source organisation. | new contributor, maintainer |
 | [data-flow.md](data-flow.md) | A step-by-step trace of an import, from CSV parsing through concurrent matching, chunked uploads, recovery, and audit logging. | new contributor, maintainer |
 | [cli-reference.md](cli-reference.md) | Every command, argument, and flag exposed by the `tidal-sync` console script. | operator, new contributor |
@@ -19,7 +19,7 @@
 
 Read the documents in this order to move from concepts to implementation:
 
-1. [getting-started.md](getting-started.md) - install the tool, log in, and run a first export.
+1. [getting-started.md](getting-started.md) - install on Windows, log in, and run a first export.
 2. [architecture.md](architecture.md) - understand the layering and which module owns which responsibility.
 3. [data-flow.md](data-flow.md) - follow a single import through parsing, matching, upload, and logging.
 4. [cli-reference.md](cli-reference.md) - consult the exact command and flag surface while you work.

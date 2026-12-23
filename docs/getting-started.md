@@ -1,141 +1,129 @@
-# Getting Started with tidal-sync
+# Getting started with tidal-sync on Windows
 
-## Purpose and scope
+This walkthrough takes you from an empty folder to your first Tidal backup in PowerShell. It uses a normal PowerShell window and one copyable path. You do not need an elevated shell, a pre-installed Python, or virtual environment activation.
 
-This guide takes you from a fresh checkout to a working backup and restore of your Tidal library. By the end you will have installed tidal-sync, authenticated your account, and run your first export, import, and clear. It also covers how profiles work so you can manage or clone multiple accounts.
+## Install Git and uv
 
-## Prerequisites
-
-- Python 3.12 or newer
-- A Tidal account with an active subscription
-- git, to clone the repository
-
-## Installation
-
-Clone the repository and install the package in editable mode with the development extras:
-
-```bash
-git clone https://github.com/leonid-dalin/tidal-sync
-cd tidal-sync
-pip install -e ".[dev]"
-```
-
-If you prefer [uv](https://docs.astral.sh/uv/), run `uv sync` from the repo root instead. Either route installs the `tidal-sync` console script, so the commands below are available directly from your shell:
-
-```bash
-tidal-sync --help
-```
-
-On Windows, run the package from the virtual environment's interpreter rather than relying on a global `tidal-sync` on PATH:
+1. Install [Git for Windows](https://git-scm.com/download/win). The default installer options are fine.
+2. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) using the Windows instructions on that page.
+3. Open a new, normal PowerShell window in a folder you own, such as `C:\Users\<you>\Documents`, and check both tools:
 
 ```powershell
-.venv\Scripts\python.exe -m tidal_sync --help
+git --version
+uv --version
 ```
 
-## Authentication
+Each command must print a version number. If PowerShell reports that a command is not recognised, see [Troubleshooting](#troubleshooting).
 
-Log in to create and store a session. Use a profile name so you can keep several accounts separate:
+`tidal-sync` requires Python 3.12 or newer. You can let uv provide a compatible interpreter: `uv sync` downloads and manages Python 3.12+ when your machine does not already have a suitable version. If you already have Python 3.12 or newer installed, uv uses it.
 
-```bash
-tidal-sync login --profile default
+## First backup on Windows
+
+Run these steps in the same PowerShell window, in order. Every command uses `uv run`, so you stay outside an activated virtual environment.
+
+1. Clone the repository:
+
+```powershell
+git clone https://github.com/leonid-dalin/tidal-sync.git
 ```
 
-This opens an OAuth window in your browser. On success the token is written to `~/.tidal_sync` (for example `~/.tidal_sync/default.json`). The file is created with strict permissions (mode 600) so only your user account can read or write it.
+Expect a clone progress report ending with `done.`. A `tidal-sync` folder appears in your working folder.
 
-To log out and remove a profile's credentials, run:
+2. Enter the repository:
 
-```bash
-tidal-sync logout --profile default
+```powershell
+cd tidal-sync
 ```
 
-`logout` does not simply delete the token file. It zero-fills the file on disk before unlinking it, which makes recovery of the credentials much harder. If the secure wipe cannot be verified, the file is left in place and you are told to remove it manually.
+The prompt now shows the `tidal-sync` folder. Run every remaining command from here.
 
-Profile names let you run two accounts side by side for cloning. Log in to each under a distinct alias, for example `source` and `destination`.
+3. Install the project:
 
-> Diagram: auth lifecycle (load, OAuth, collision check, save, secure wipe) (see architecture.md).
-
-## First export
-
-Back up your library to a folder of CSV files:
-
-```bash
-tidal-sync export --out ./exports --profile default
+```powershell
+uv sync
 ```
 
-This writes the following files into `./exports`:
+Expect uv to create `.venv`, download a compatible Python if needed, and install `tidal-sync` with its dependencies. It finishes with a summary of the installed packages.
 
-- `Liked Songs.csv`
-- `Liked Albums.csv`
-- `Followed Artists.csv`
-- `Blocked Artists.csv`
-- `Playlists/` (a tree of your playlists; V2 folder structure is preserved)
+4. Check the CLI:
 
-If a category is empty, tidal-sync writes no file for it and prints nothing. There is no error and no empty placeholder.
-
-## First import
-
-Restore from an export directory:
-
-```bash
-tidal-sync import ./exports --profile default
+```powershell
+uv run tidal-sync --help
 ```
 
-You can also point `import` at a single CSV file instead of a directory. Use `--name` to set the name of the target playlist when importing one:
+Expect the top-level help output to list the commands, including `login`, `logout`, `export`, `import`, `clear`, and `profiles`.
 
-```bash
-tidal-sync import ./exports/Playlists/My_Mix.csv --name "Restored Mix" --profile default
+5. Log in:
+
+```powershell
+uv run tidal-sync login --profile default
 ```
 
-Import writes to your Tidal account. Existing items are skipped to avoid duplicates, but the writes themselves are not reversible. Review the export before running an import against an account you care about.
+On first login, the CLI prints a sign-in link in PowerShell. Open that link in your browser, sign in to Tidal, then come back to PowerShell and wait for the confirmation message that profile `default` was saved. The session is stored under your user profile in `%USERPROFILE%\.tidal_sync\default.json`.
 
-## Clearing data
+6. Export your library:
 
-`clear` is the only command that changes your Tidal account itself. Export and import read or write local files, and an import skips what already exists, but `clear` permanently removes a category of data from the remote account. Those removals are made on Tidal's servers, not on your disk, and cannot be undone. Valid targets are `all`, `tracks`, `albums`, `artists`, and `playlists`.
-
-Always run a dry run first to see what would be deleted:
-
-```bash
-tidal-sync clear playlists --dry-run
+```powershell
+uv run tidal-sync export --out ./exports --profile default
 ```
 
-When you are certain, run it for real. Without `--force`, tidal-sync prompts you to type the profile name to confirm:
+Expect progress output as the CLI reads your library and writes CSV files into `.\exports` inside the repo folder, including a `Playlists` tree. To list the playlist CSVs:
 
-```bash
-tidal-sync clear playlists --profile default
+```powershell
+Get-ChildItem ./exports/Playlists -Recurse -Filter *.csv
 ```
 
-To skip the confirmation prompt, pass `--force`:
+If a category is empty, `tidal-sync` writes no file for it.
 
-```bash
-tidal-sync clear playlists --force --profile default
+7. Log out (optional):
+
+```powershell
+uv run tidal-sync logout --profile default
 ```
 
-There is no undo. A dry run is the only safe preview.
+This removes the saved local session for `default` by wiping the token file before deleting it. Skip this step if you plan to run more exports later.
 
-## Profiles
+From the repo root, you can also call the installed launcher directly as `.\.venv\Scripts\tidal-sync.exe` instead of `uv run tidal-sync`. For example, `.\.venv\Scripts\tidal-sync.exe --help` prints the same command list.
 
-List every authenticated profile stored locally:
+## Contributor setup
 
-```bash
-tidal-sync profiles
+Install the development extras from the repo root when you plan to work on the code:
+
+```powershell
+uv sync --extra dev
 ```
 
-Each line shows the profile name and its Tidal user ID. The same Tidal account cannot be saved under two profile names; logging in under a second alias for an account you already saved is rejected to stop a `clear --profile` from wiping the wrong account.
+Then run the checks with `uv run pytest`, `uv run ruff check src tests`, `uv run ruff format --check src tests`, and `uv run mypy src`. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the full gate.
 
-To clone one account into another, log in to both, export from the source profile, then import into the destination profile. The full data-flow walkthrough is in [data-flow.md](data-flow.md).
+If you already have Python 3.12 or newer on PATH, create your own virtual environment first and install the project with its development extras:
 
-## Related docs
-
-- [architecture.md](architecture.md) (auth lifecycle and module layout)
-- [data-flow.md](data-flow.md) (export, import, and clone workflows)
-- [cli-reference.md](cli-reference.md) (every command and option)
-- [telemetry.md](telemetry.md) (logging and audit reports)
-
-## Next steps
-
-```text
-1. Run `tidal-sync login --profile default` and complete the OAuth prompt.
-2. Run `tidal-sync export --out ./exports --profile default` for your first backup.
-3. Inspect ./exports to confirm the CSVs and Playlists/ tree.
-4. Read data-flow.md to plan a clone, or cli-reference.md for the full command set.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\tidal-sync.exe --help
 ```
+
+That path keeps the development install inside `.venv`, with no global install or activation needed.
+
+## Troubleshooting
+
+### `'git' is not recognised` or `'uv' is not recognised`
+
+This is an install error, before any Tidal request is made. Install the missing tool using the links in [Install Git and uv](#install-git-and-uv), close and reopen PowerShell so it picks up the updated PATH, then run `git --version` and `uv --version` again.
+
+### `CERTIFICATE_VERIFY_FAILED` during login
+
+This is a login error: PowerShell reached Tidal, but Requests could not verify the TLS certificate chain. Reinstalling Git or uv will not fix it. Read [Requests' SSL certificate verification documentation](https://requests.readthedocs.io/en/latest/user/advanced/#ssl-cert-verification) for how Requests locates CA bundles.
+
+If your organisation supplies a trusted CA bundle, point `REQUESTS_CA_BUNDLE` at that bundle file before logging in:
+
+```powershell
+$env:REQUESTS_CA_BUNDLE = "C:\path\to\org-ca-bundle.pem"
+uv run tidal-sync login --profile default
+```
+
+Keep certificate verification enabled. Do not switch verification off or ignore TLS errors. Changing `certifi` or installing `pip-system-certs` has been suggested as a workaround, but it is unverified here and is not part of these instructions.
+
+## Going further
+
+For import, clear, profiles, and cloning between accounts, read [CLI Reference](cli-reference.md) and [Data Flow](data-flow.md). The log format is in [Telemetry](telemetry.md), and the module layout is in [Architecture](architecture.md).

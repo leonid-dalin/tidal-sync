@@ -444,6 +444,7 @@ def test_missing_subscription_cache_refuses_prune_without_writes(
 ) -> None:
     box = prune_setup
     (tmp_path / "filter_lists" / "cache" / "first.txt").unlink()
+    (tmp_path / "filter_lists" / "cache" / "second.txt").write_text("22\n44\n", encoding="utf-8")
 
     result = runner.invoke(app, ["blocklist", "apply", "--prune", "--force"])
 
@@ -481,6 +482,21 @@ def test_dry_run_flags_incomplete_plan_and_exits_one(
     (tmp_path / "filter_lists" / "cache" / "first.txt").unlink()
 
     result = runner.invoke(app, ["blocklist", "apply", "--dry-run", "--prune", "--force"])
+
+    assert result.exit_code == 1, result.output
+    assert "incomplete" in result.output.lower()
+    assert box["unblock_calls"] == []
+    assert box["block_calls"] == []
+
+
+def test_plain_dry_run_flags_incomplete_plan_and_exits_one(
+    prune_setup: dict[str, list[list[str]]], tmp_path: Path
+) -> None:
+    box = prune_setup
+    (tmp_path / "filter_lists" / "cache" / "first.txt").unlink()
+    (tmp_path / "filter_lists" / "cache" / "second.txt").write_text("22\n44\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["blocklist", "apply", "--dry-run"])
 
     assert result.exit_code == 1, result.output
     assert "incomplete" in result.output.lower()

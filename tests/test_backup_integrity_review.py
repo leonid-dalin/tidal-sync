@@ -315,3 +315,66 @@ def test_manifest_records_content_digest(isolated: Path) -> None:
     entry = manifest(where)["files"][0]
     expected = hashlib.sha256((where / entry["path"]).read_bytes()).hexdigest()
     assert entry["sha256"] == expected
+
+
+def test_restore_refuses_when_a_second_export_lands_after_validation(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tidal_sync.engine import importer
+
+    where = isolated / "concurrent"
+    assert export(Account([playlist("source-old", "Daily", ["71"])]), where).exit_code == 0
+    verify = importer._verify_manifest_files
+
+    def verify_then_publish(base: Path, entries: list[Any]) -> list[str]:
+        from concurrent.futures import ThreadPoolExecutor
+
+        problems = verify(base, entries)
+        assert not problems
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            published = pool.submit(
+                export, Account([playlist("source-new", "Daily", ["81"])]), where
+            ).result(timeout=15)
+        assert published.exit_code == 0
+        return problems
+
+    dest = Account()
+    with monkeypatch.context() as mp:
+        mp.setattr(importer, "_verify_manifest_files", verify_then_publish)
+        result = restore(dest, where)
+
+    assert result.exit_code == 1, result.output
+    assert "do not match the run record" in " ".join(result.output.split())
+    assert dest.writes == []
+    assert manifest(where)["files"][0]["playlist_id"] == "source-new"
+
+    fresh = Account()
+    assert restore(fresh, where).exit_code == 0
+    assert fresh.snapshot() == [("Daily", "-", ["81"])]
+    assert "source:source-new" in fresh.playlist_list[0].description
+
+
+def test_retry_with_out_of_order_destination_is_refused(isolated: Path) -> None:
+    where = isolated / "out-of-order"
+    assert export(Account([playlist("src-100", "Daily", ["11", "11", "12"])]), where).exit_code == 0
+    dest = Account()
+    existing = dest.create_playlist("Daily", "Imported via tidal-sync <3 | source:src-100")
+    existing.ids = ["11", "12"]
+
+    result = restore(dest, where)
+    assert result.exit_code == 1, result.output
+    assert "cannot restore playlist" in result.output
+    assert not any(entry[0] == "add" for entry in dest.writes)
+    assert existing.ids == ["11", "12"]
+
+
+def test_incomplete_export_message_names_only_this_runs_files(isolated: Path) -> None:
+    where = isolated / "mixed"
+    assert export(Account([playlist("source-old", "Daily", ["71"])]), where).exit_code == 0
+    old_csv = (where / "Playlists" / "Daily.csv").read_bytes()
+
+    result = export(Account([playlist("source-new", "Daily", ["81"])], songs=failed), where)
+    assert result.exit_code == 1, result.output
+    assert (where / "Playlists" / "Daily.csv").read_bytes() != old_csv
+    assert "Earlier CSVs were left untouched." not in result.output
+    assert "Files written by this run are listed above" in result.output

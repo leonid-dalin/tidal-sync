@@ -198,7 +198,10 @@ def export_all(
         console.print(f"[bold red]Export incomplete: {len(report.failed)} failure(s)[/bold red]")
         for detail in report.failed:
             console.print(f"  [red]{detail}[/red]")
-        console.print("[yellow]Earlier CSVs were left untouched.[/yellow]")
+        console.print(
+            "[yellow]Files written by this run are listed above; "
+            "other CSVs were left untouched.[/yellow]"
+        )
         raise typer.Exit(1)
 
 

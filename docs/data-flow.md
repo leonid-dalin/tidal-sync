@@ -32,7 +32,7 @@ The CLI export command drives three exporter coroutines, each fetching from Tida
 
 3. `export_algorithmic_mixes_to_disk` writes snapshot CSVs under `Mixes & Radios/`, one file per station.
 
-At the end of every run, the CLI writes `.tidal-sync-manifest.json` at the backup root. It records the run id, its status (`complete` or `incomplete`), the exact files written by that run with their collection kind, name, row count, content digest and playlist identity, plus the empty and failed categories. Files left from earlier runs remain on disk but are not listed in the new record, so it is clear which CSVs belong to each run. A run with any failed category exits 1 and leaves earlier good CSVs untouched.
+At the end of every run, the CLI writes `.tidal-sync-manifest.json` at the backup root. It records the run id, its status (`complete` or `incomplete`), the exact files written by that run with their collection kind, name, row count, content digest and playlist identity, plus the empty and failed categories. Files left from earlier runs remain on disk but are not listed in the new record, so it is clear which CSVs belong to each run. A run with any failed category exits 1; only files written by that run are replaced, and earlier CSVs outside the run record stay on disk.
 
 Writes are atomic: each file is built under a `.part` sibling and moved into place only once fully flushed, so a crash mid-write leaves the previous backup untouched rather than a truncated one. Files are encoded `utf-8-sig` so Excel and other tools do not inject a stray Byte Order Mark on the way back in.
 

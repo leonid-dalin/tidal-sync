@@ -233,6 +233,13 @@ async def _run_apply(
     plan = await plan_apply(session, subs)
     _print_plan(plan)
 
+    if plan.errors:
+        console.print(
+            "[bold red]Subscription union is incomplete; unblocking is refused.[/bold red]"
+        )
+        if dry_run or prune:
+            raise typer.Exit(1)
+
     if dry_run:
         return
 
@@ -242,10 +249,11 @@ async def _run_apply(
             console.print("[red]Confirmation did not match. Aborting.[/red]")
             raise typer.Exit(1)
 
+    candidates = [] if plan.errors else plan.unlisted
     if prune:
-        unblock_ids = [tid for tid, _name in plan.unlisted]
+        unblock_ids = [tid for tid, _name in candidates]
     else:
-        unblock_ids = prompt_unblock(plan.unlisted, force=force) if plan.unlisted else []
+        unblock_ids = prompt_unblock(candidates, force=force) if candidates else []
 
     outcome = await execute_apply(session, plan, unblock_ids=unblock_ids)
 

@@ -52,10 +52,10 @@ On Windows, start with the [Windows onboarding walkthrough](docs/getting-started
 
 ```powershell
 uv sync
-.\.venv\Scripts\tidal-sync.exe --help
+uv run tidal-sync --help
 ```
 
-`uv sync` creates `.venv` and installs the `tidal-sync` console script there. On Windows, call `uv run tidal-sync ...` or `.\.venv\Scripts\tidal-sync.exe ...` from the repo root, not `python -m` with a hyphenated or underscored package name. No elevated shell or virtual environment activation is needed.
+`uv sync` creates `.venv` and installs the `tidal-sync` console script there. The examples below use `uv run tidal-sync ...` from the repo root, not `python -m` with a hyphenated or underscored package name. No elevated shell or virtual environment activation is needed. You can also call `.\.venv\Scripts\tidal-sync.exe ...` directly from the repo root.
 
 For development tooling (pytest, ruff, mypy), run `uv sync --extra dev`.
 
@@ -66,21 +66,21 @@ Authenticate once, then export or import. Every command accepts `--profile`
 
 ```bash
 # authenticate (prints a sign-in link to open in your browser)
-tidal-sync login --profile default
+uv run tidal-sync login --profile default
 
 # back up the whole library to ./exports
-tidal-sync export --out ./exports --profile default
+uv run tidal-sync export --out ./exports --profile default
 
 # restore from a backup directory (irreversible writes to your account)
-tidal-sync import ./exports --profile default
+uv run tidal-sync import ./exports --profile default
 
 # clone: export from source, import into destination
-tidal-sync export --out ./source-backup --profile source
-tidal-sync import ./source-backup --profile destination
+uv run tidal-sync export --out ./source-backup --profile source
+uv run tidal-sync import ./source-backup --profile destination
 
 # irreversible: preview, then run for real
-tidal-sync clear playlists --dry-run
-tidal-sync clear playlists --profile default
+uv run tidal-sync clear playlists --dry-run
+uv run tidal-sync clear playlists --profile default
 ```
 
 `import` writes to your Tidal account, and `clear` removes data from it; the removals made by `clear` are made on Tidal's servers and cannot be undone. Always run `--dry-run` first.
@@ -103,17 +103,17 @@ The same verbs used by `clear` work one item at a time when you want to curate b
 
 ```bash
 # Like / unlike a single track, artist or album
-tidal-sync like track 20019287
-tidal-sync like artist 4894212
-tidal-sync like album 20019282
+uv run tidal-sync like track 20019287
+uv run tidal-sync like artist 4894212
+uv run tidal-sync like album 20019282
 
-tidal-sync unlike track 20019287 -p target
-tidal-sync unlike artist 4894212 -p source
-tidal-sync unlike album 20019282
+uv run tidal-sync unlike track 20019287 -p target
+uv run tidal-sync unlike artist 4894212 -p source
+uv run tidal-sync unlike album 20019282
 
 # Block / unblock artists on the account
-tidal-sync block 4894212 8107285
-tidal-sync unblock 4894212 8107285 -p source
+uv run tidal-sync block 4894212 8107285
+uv run tidal-sync unblock 4894212 8107285 -p source
 ```
 
 Every verb reports one line per id so a partial run shows exactly which item failed. `block` asks you to retype the profile name before any batch above ten ids goes out; pass `--force` to skip the prompt in automation. `unblock` has no rail. See [CLI Reference](docs/cli-reference.md) for the full command list.
@@ -124,17 +124,17 @@ Every verb reports one line per id so a partial run shows exactly which item fai
 
 ```bash
 # Subscribe to a remote or local filter list
-tidal-sync blocklist add spam-allow-1 https://example.com/blocklist.json
-tidal-sync blocklist add my-local ./my-blocklist.txt
+uv run tidal-sync blocklist add spam-allow-1 https://example.com/blocklist.json
+uv run tidal-sync blocklist add my-local ./my-blocklist.txt
 
 # Show what is subscribed, refetch it, or drop a name
-tidal-sync blocklist show
-tidal-sync blocklist update
-tidal-sync blocklist remove my-local
+uv run tidal-sync blocklist show
+uv run tidal-sync blocklist update
+uv run tidal-sync blocklist remove my-local
 
 # Apply the union of every subscription to the named profile
-tidal-sync blocklist apply --dry-run
-tidal-sync blocklist apply --prune --force -p target
+uv run tidal-sync blocklist apply --dry-run
+uv run tidal-sync blocklist apply --prune --force -p target
 ```
 
 Remote fetches are pinned to four caps: HTTPS only, 1 MiB per body, a Content-Type allowlist of `text/plain`, `text/csv` and `application/json`, and an explicit timeout. `apply` adds a hard ceiling of `5000` ids per run: the ceiling is checked before any write, but the live blocklist read used to compute the plan has already happened at that point, so a capped run costs one read and no writes. The same ten-id confirmation rail as `block` fires on the union; `--force` skips it for automation. See [CLI Reference](docs/cli-reference.md#blocklist) for the full command list.

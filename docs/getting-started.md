@@ -85,6 +85,37 @@ This removes the saved local session for `default` by wiping the token file befo
 
 From the repo root, you can also call the installed launcher directly as `.\.venv\Scripts\tidal-sync.exe` instead of `uv run tidal-sync`. For example, `.\.venv\Scripts\tidal-sync.exe --help` prints the same command list.
 
+## Return visit
+
+1. Open a new, normal PowerShell window in the folder that holds `tidal-sync` and enter the existing clone:
+
+```powershell
+cd .\tidal-sync
+```
+
+Your `.venv` from the first visit stays in the clone. If you removed it, run `uv sync` once before the next step.
+
+2. Check the saved local session:
+
+```powershell
+uv run tidal-sync profiles
+```
+
+`profiles` reads only the local token files under `%USERPROFILE%\.tidal_sync\` and makes no Tidal requests. If `default` appears in the list, skip logging in. Sign in again only if you ran `logout`, deleted the token file, moved to another computer, or the saved session stopped working:
+
+```powershell
+uv run tidal-sync login --profile default
+```
+
+3. Export to a fresh dated folder beside your first backup, replacing the date with the day you run it:
+
+```powershell
+uv run tidal-sync export --out ./exports-2026-12-23 --profile default
+Get-ChildItem ./exports-2026-12-23/Playlists -Recurse -Filter *.csv
+```
+
+Do not take an old CSV in a reused folder as proof of the latest export. In this version, a failed category read can leave the earlier CSVs untouched while the command still exits 0, so a file in `.\exports` may be from your first backup. A new dated folder keeps each run separate.
+
 ## Contributor setup
 
 Install the development extras from the repo root when you plan to work on the code:

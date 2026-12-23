@@ -47,7 +47,7 @@ The CLI and auth modules sit at the package root: `cli.py` (Typer routing and th
 tidal-sync = "tidal_sync.cli:app"
 ```
 
-Run it with `uv run tidal-sync <command>` after installing the package in an active virtual environment.
+Run it with `uv run tidal-sync <command>` from the repo root after `uv sync`, with no virtual environment activation needed.
 
 
 ## Repository root documents

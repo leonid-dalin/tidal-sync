@@ -51,12 +51,15 @@ async def decide(
     add_method: Callable[[str], Awaitable[Any]] | None = None,
     ids_to_add: list[str] | None = None,
     failure_reason: str = "Not Found on Tidal",
+    allow_duplicates: bool = False,
 ) -> MatchDecision:
     """Classifies one match and updates the session counters accordingly.
 
     The duplicate check runs inside the stats lock and holds it across the
     set-add and list-append, so two workers matching the same item cannot
-    both decide it is new.
+    both decide it is new. With ``allow_duplicates``, ids already in the
+    destination are still skipped, but repeated rows in one playlist each
+    keep their position in ``ids_to_add``.
     """
     if not matched_id:
         await stats.add_failed()
@@ -72,8 +75,11 @@ async def decide(
 
     is_new = False
     async with stats.lock:
-        if matched_id not in existing_ids:
-            existing_ids.add(matched_id)
+        if matched_id in existing_ids:
+            is_new = False
+        else:
+            if not allow_duplicates:
+                existing_ids.add(matched_id)
             if ids_to_add is not None:
                 ids_to_add.append(matched_id)
             is_new = True

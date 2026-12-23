@@ -32,6 +32,8 @@ The CLI export command drives three exporter coroutines, each fetching from Tida
 
 3. `export_algorithmic_mixes_to_disk` writes snapshot CSVs under `Mixes & Radios/`, one file per station.
 
+At the end of every run, the CLI writes `.tidal-sync-manifest.json` at the backup root. It records the run id, its status (`complete` or `incomplete`), the exact files written by that run with their collection kind, name, row count and playlist identity, plus the empty and failed categories. Files left from earlier runs remain on disk but are not listed in the new record, so it is clear which CSVs belong to each run. A run with any failed category exits 1 and leaves earlier good CSVs untouched.
+
 Writes are atomic: each file is built under a `.part` sibling and moved into place only once fully flushed, so a crash mid-write leaves the previous backup untouched rather than a truncated one. Files are encoded `utf-8-sig` so Excel and other tools do not inject a stray Byte Order Mark on the way back in.
 
 Resulting directory layout:
@@ -103,9 +105,11 @@ The offline round-trip test writes each of the three root files and asserts `par
 
 ## 4. Import flow
 
-The CLI import command calls `import_collection_from_disk`. It accepts a single `.csv` file or a directory, and for a directory it walks every `*.csv` beneath it (`rglob`), importing each file independently so one failure does not abort the rest. After the run it prints an audit report: items added, skipped (already owned or duplicates), and failed (not found on Tidal). Machine-readable logs land in `import_reports/`.
+The CLI import command calls `import_collection_from_disk`. It accepts a single `.csv` file or a directory, and prints an audit report of items added, skipped (already owned or duplicates) and failed (not found on Tidal). Machine-readable logs land in `import_reports/`.
 
-Routing happens in `resolve_and_import_playlist`, which inspects the file name and its parent directory:
+When a directory has `.tidal-sync-manifest.json`, restore follows that record instead of guessing from filenames. Each entry supplies its collection kind and playlist identity, so two playlists with the same name in different folders stay distinct, a playlist named `Liked Songs` restores as a playlist rather than into likes, repeated track positions are preserved, and empty playlists written as header-only CSVs still create an empty playlist. `Blocked Artists.csv` is marked export-only and skipped without counting as a failed file. CSVs not listed in the record belong to an earlier export run and are skipped. Directories without a record use the legacy filename routing below.
+
+Routing without a record happens in `resolve_and_import_playlist`, which inspects the file name and its parent directory:
 
 - `Liked Songs.csv` routes to the favourites importer.
 - `Liked Albums.csv` routes to the albums importer.

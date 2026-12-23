@@ -33,6 +33,7 @@ import tidalapi
 from loguru import logger
 
 from ..domain.protocols import TidalUser
+from .backup_manifest import ExportReport
 from .folders import build_playlist_folder_map
 from .network import execute_network, fetch_all_async, fetch_blocked_artists
 from .output import console
@@ -52,6 +53,11 @@ async def fetch_and_serialise_tracks(
     fetch_items_coro: Any,
     log_type: str,
     allocator: "UniquePathAllocator",
+    *,
+    report: ExportReport | None = None,
+    kind: str = "mix",
+    playlist_id: str | None = None,
+    folder: str | None = None,
 ) -> int:
     """
     Retrieves track metadata from the network and offloads file writing to the disk.
@@ -70,73 +76,113 @@ async def fetch_and_serialise_tracks(
         allocator (UniquePathAllocator): Hands out non-colliding paths for
             this export run. Two collections sharing a name must not open
             the same file.
+        report (ExportReport | None): Records the written file and its identity.
+        kind (str): Collection kind stored in the backup record.
+        playlist_id (str | None): Normalised source playlist id for identity.
+        folder (str | None): V2 folder name for the collection.
     Returns:
         int: The number of rows written.
     """
     tracks = await fetch_all_async(fetch_items_coro)
-    if not tracks:
-        return 0
-
     file_path = allocator.allocate(target_dir, name)
     rows = await asyncio.to_thread(write_tracks_csv_sync, file_path, tracks)
     logger.bind(audit=True).debug("Snapshot Saved", type=log_type, name=name, rows=rows)
+    if report is not None:
+        report.add(
+            file_path,
+            kind=kind,
+            name=name,
+            rows=rows,
+            playlist_id=playlist_id,
+            folder=folder,
+        )
     return rows
 
 
-async def export_user_favourites_to_disk(session: tidalapi.Session, base_dir: Path) -> None:
+async def export_user_favourites_to_disk(
+    session: tidalapi.Session, base_dir: Path, report: ExportReport | None = None
+) -> None:
     """
     Backs up the user's core static library components.
 
     Extracts Liked Songs, Liked Albums, Followed Artists, and the user's
     internal artist blocklist, saving them to the root of the backup directory.
-
-    Args:
-        session (tidalapi.Session): The active, authenticated Tidal session.
-        base_dir (Path): The root output directory for the backup.
+    An empty collection leaves any previous CSV untouched and is reported as
+    empty; a failed read is recorded on the report.
     """
     user = cast(TidalUser, cast(object, session.user))
     if not hasattr(user, "favorites"):
+        if report is not None:
+            report.failed.append("Favourites: no favourites on session")
         return
 
     async def _export_songs():
         try:
             songs = await fetch_all_async(user.favorites.tracks)
-            if songs:
-                console.print(f"[cyan]Exporting {len(songs)} Liked Songs...[/cyan]")
-                file_path = base_dir / "Liked Songs.csv"
-                await asyncio.to_thread(write_tracks_csv_sync, file_path, songs)
+            if not songs:
+                if report is not None:
+                    report.empty.append("Liked Songs")
+                return
+            console.print(f"[cyan]Exporting {len(songs)} Liked Songs...[/cyan]")
+            file_path = base_dir / "Liked Songs.csv"
+            rows = await asyncio.to_thread(write_tracks_csv_sync, file_path, songs)
+            if report is not None:
+                report.add(file_path, kind="liked_songs", name="Liked Songs", rows=rows)
         except Exception as e:
             logger.error("Failed to export Liked Songs", error=str(e))
+            if report is not None:
+                report.failed.append(f"Liked Songs: {e}")
 
     async def _export_albums():
         try:
             albums = await fetch_all_async(user.favorites.albums)
-            if albums:
-                console.print(f"[cyan]Exporting {len(albums)} Liked Albums...[/cyan]")
-                file_path = base_dir / "Liked Albums.csv"
-                await asyncio.to_thread(write_albums_csv_sync, file_path, albums)
+            if not albums:
+                if report is not None:
+                    report.empty.append("Liked Albums")
+                return
+            console.print(f"[cyan]Exporting {len(albums)} Liked Albums...[/cyan]")
+            file_path = base_dir / "Liked Albums.csv"
+            rows = await asyncio.to_thread(write_albums_csv_sync, file_path, albums)
+            if report is not None:
+                report.add(file_path, kind="liked_albums", name="Liked Albums", rows=rows)
         except Exception as e:
             logger.error("Failed to export Liked Albums", error=str(e))
+            if report is not None:
+                report.failed.append(f"Liked Albums: {e}")
 
     async def _export_artists():
         try:
             artists = await fetch_all_async(user.favorites.artists)
-            if artists:
-                console.print(f"[cyan]Exporting {len(artists)} Followed Artists...[/cyan]")
-                file_path = base_dir / "Followed Artists.csv"
-                await asyncio.to_thread(write_artists_csv_sync, file_path, artists)
+            if not artists:
+                if report is not None:
+                    report.empty.append("Followed Artists")
+                return
+            console.print(f"[cyan]Exporting {len(artists)} Followed Artists...[/cyan]")
+            file_path = base_dir / "Followed Artists.csv"
+            rows = await asyncio.to_thread(write_artists_csv_sync, file_path, artists)
+            if report is not None:
+                report.add(file_path, kind="followed_artists", name="Followed Artists", rows=rows)
         except Exception as e:
             logger.error("Failed to export Followed Artists", error=str(e))
+            if report is not None:
+                report.failed.append(f"Followed Artists: {e}")
 
     async def _export_blocked():
         try:
             blocked = await execute_network(fetch_blocked_artists, session)
-            if blocked:
-                console.print(f"[cyan]Exporting {len(blocked)} Blocked Artists...[/cyan]")
-                file_path = base_dir / "Blocked Artists.csv"
-                await asyncio.to_thread(write_artists_csv_sync, file_path, blocked)
+            if not blocked:
+                if report is not None:
+                    report.empty.append("Blocked Artists")
+                return
+            console.print(f"[cyan]Exporting {len(blocked)} Blocked Artists...[/cyan]")
+            file_path = base_dir / "Blocked Artists.csv"
+            rows = await asyncio.to_thread(write_artists_csv_sync, file_path, blocked)
+            if report is not None:
+                report.add(file_path, kind="blocked_artists", name="Blocked Artists", rows=rows)
         except Exception as e:
             logger.error("Failed to export Blocked Artists", error=str(e))
+            if report is not None:
+                report.failed.append(f"Blocked Artists: {e}")
 
     async with asyncio.TaskGroup() as tg:
         tg.create_task(_export_songs())
@@ -145,18 +191,23 @@ async def export_user_favourites_to_disk(session: tidalapi.Session, base_dir: Pa
         tg.create_task(_export_blocked())
 
 
-async def export_user_playlists_to_disk(session: tidalapi.Session, base_dir: Path) -> None:
+async def export_user_playlists_to_disk(
+    session: tidalapi.Session, base_dir: Path, report: ExportReport | None = None
+) -> None:
     """
     Backs up user-created playlists and maps them into physical directories.
 
     Args:
         session (tidalapi.Session): The active, authenticated Tidal session.
         base_dir (Path): The root output directory for the backup.
+        report (ExportReport | None): Records each written playlist and failures.
     """
     try:
         user = cast(TidalUser, cast(object, session.user))
         if user is None:
             logger.error("No authenticated user on the session; cannot export playlists")
+            if report is not None:
+                report.failed.append("Playlists: no authenticated user")
             return
         playlists = await fetch_all_async(user.playlists)
 
@@ -169,13 +220,13 @@ async def export_user_playlists_to_disk(session: tidalapi.Session, base_dir: Pat
 
         folder_map = await build_playlist_folder_map(session)
         console.print(f"[cyan]Exporting {len(playlists)} Playlists...[/cyan]")
+        if not playlists and report is not None:
+            report.empty.append("Playlists")
 
         allocator = UniquePathAllocator()
-        exported = 0
         failures: list[str] = []
 
         async def _export_one(pl: Any) -> None:
-            nonlocal exported
             normalized_pl_id = normalises_playlist_id(pl.id)
             folder_name = folder_map.get(normalized_pl_id)
 
@@ -185,13 +236,23 @@ async def export_user_playlists_to_disk(session: tidalapi.Session, base_dir: Pat
                 target_dir = base_dir / "Playlists"
 
             try:
-                exported += await fetch_and_serialise_tracks(
-                    pl.name, target_dir, pl.tracks, "Playlist", allocator
+                await fetch_and_serialise_tracks(
+                    pl.name,
+                    target_dir,
+                    pl.tracks,
+                    "Playlist",
+                    allocator,
+                    report=report,
+                    kind="playlist",
+                    playlist_id=normalized_pl_id,
+                    folder=folder_name,
                 )
             except Exception as e:
                 # TaskGroup cancels every sibling on the first unhandled
                 # exception, so one bad playlist must not escape here.
                 failures.append(f"{pl.name}: {e}")
+                if report is not None:
+                    report.failed.append(f"Playlist {pl.name}: {e}")
                 logger.error("Export failed for {name}", name=pl.name, error=repr(e))
 
         await run_headless_tasks_async(playlists, _export_one)
@@ -202,9 +263,13 @@ async def export_user_playlists_to_disk(session: tidalapi.Session, base_dir: Pat
                 console.print(f"  [dim]{detail}[/dim]")
     except Exception as e:
         logger.error("Failed to export playlists", error=str(e))
+        if report is not None:
+            report.failed.append(f"Playlists: {e}")
 
 
-async def export_algorithmic_mixes_to_disk(session: tidalapi.Session, base_dir: Path) -> None:
+async def export_algorithmic_mixes_to_disk(
+    session: tidalapi.Session, base_dir: Path, report: ExportReport | None = None
+) -> None:
     """
     Captures a point-in-time snapshot of Tidal's dynamic radio stations.
 
@@ -241,6 +306,8 @@ async def export_algorithmic_mixes_to_disk(session: tidalapi.Session, base_dir: 
                 all_stations.extend(mixes)
 
         if not all_stations:
+            if report is not None:
+                report.empty.append("Mixes & Radios")
             return
 
         console.print(f"[cyan]Snapshotting {len(all_stations)} Mixes & Radios...[/cyan]")
@@ -283,6 +350,8 @@ async def export_algorithmic_mixes_to_disk(session: tidalapi.Session, base_dir: 
 
             if fetch_target is None:
                 logger.warning(f"Station '{station_name}' has no track parsing function available.")
+                if report is not None:
+                    report.empty.append(f"Mix/Radio {station_name}")
                 return
 
             if isinstance(fetch_target, list):
@@ -296,12 +365,22 @@ async def export_algorithmic_mixes_to_disk(session: tidalapi.Session, base_dir: 
 
             try:
                 await fetch_and_serialise_tracks(
-                    str(station_name), target_dir, safe_fetch, "Mix/Radio", allocator
+                    str(station_name),
+                    target_dir,
+                    safe_fetch,
+                    "Mix/Radio",
+                    allocator,
+                    report=report,
+                    kind="mix",
+                    playlist_id=str(getattr(station, "id", "")) or None,
+                    folder="Mixes & Radios",
                 )
             except Exception as e:
                 # TaskGroup cancels every sibling on the first unhandled
                 # exception, so one bad station must not escape here.
                 failures.append(f"{station_name}: {e}")
+                if report is not None:
+                    report.failed.append(f"Mix/Radio {station_name}: {e}")
                 logger.error("Export failed for {name}", name=station_name, error=repr(e))
 
         await run_headless_tasks_async(all_stations, _export_station)
@@ -313,3 +392,5 @@ async def export_algorithmic_mixes_to_disk(session: tidalapi.Session, base_dir: 
 
     except Exception as e:
         logger.error("Failed to fetch algorithmic stations", error=str(e))
+        if report is not None:
+            report.failed.append(f"Mixes & Radios: {e}")

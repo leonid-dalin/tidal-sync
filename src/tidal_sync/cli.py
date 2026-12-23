@@ -41,6 +41,7 @@ from .domain.enums import ClearTarget, FavoriteKind
 from .domain.exceptions import TidalAuthenticationError, TidalSyncError
 from .domain.results import UploadOutcome
 from .engine import curation
+from .engine.backup_manifest import ExportReport
 from .engine.exporter import (
     export_algorithmic_mixes_to_disk,
     export_user_favourites_to_disk,
@@ -161,16 +162,19 @@ def export_all(
         profile (str): The authentication profile to export from.
     """
 
+    report = ExportReport(root=output_dir)
+
     async def run_exports():
         async with asyncio.TaskGroup() as tg:
-            tg.create_task(export_user_playlists_to_disk(session, output_dir))
-            tg.create_task(export_user_favourites_to_disk(session, output_dir))
-            tg.create_task(export_algorithmic_mixes_to_disk(session, output_dir))
+            tg.create_task(export_user_playlists_to_disk(session, output_dir, report))
+            tg.create_task(export_user_favourites_to_disk(session, output_dir, report))
+            tg.create_task(export_algorithmic_mixes_to_disk(session, output_dir, report))
 
     try:
         session = get_session(profile)
         setup_audit_logging(output_dir / "reports")
         asyncio.run(run_exports())
+        manifest = report.save(output_dir)
     except TidalAuthenticationError as e:
         console.print(f"[bold red]Authentication Failed:[/bold red] {e}")
         raise typer.Exit(1) from e
@@ -179,6 +183,21 @@ def export_all(
         raise typer.Exit(1) from e
     finally:
         stop_audit_logging()
+
+    label = "Export incomplete" if report.incomplete else "Export complete"
+    tone = "red" if report.incomplete else "green"
+    console.print(f"\n[bold {tone}]{label}: {len(report.written)} file(s) this run[/bold {tone}]")
+    for entry in report.written:
+        console.print(f"  [dim]{entry.path}[/dim]")
+    if report.empty:
+        console.print(f"[yellow]Empty ({len(report.empty)}):[/yellow] {', '.join(report.empty)}")
+    console.print(f"[dim]Run record: {manifest.name} (run {report.run_id})[/dim]")
+    if report.failed:
+        console.print(f"[bold red]Export incomplete: {len(report.failed)} failure(s)[/bold red]")
+        for detail in report.failed:
+            console.print(f"  [red]{detail}[/red]")
+        console.print("[yellow]Earlier CSVs were left untouched.[/yellow]")
+        raise typer.Exit(1)
 
 
 @app.command()

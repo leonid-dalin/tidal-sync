@@ -1,0 +1,120 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-GB"
+tone_instructions: "Direct and demanding, never rude. British English. A few high-conviction comments beat many nits. Explain the failure scenario behind each finding."
+early_access: false
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: false
+  high_level_summary_in_walkthrough: false
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  suggested_labels: true
+  suggested_reviewers: false
+  in_progress_fortune: false
+  poem: false
+  review_status: true
+  commit_status: true
+
+  auto_review:
+    enabled: false
+    drafts: false
+
+  path_filters:
+    - "!uv.lock"
+    - "!import_reports/**"
+    - "!exports/**"
+    - "!**/__pycache__/**"
+    - "!.ruff_cache/**"
+
+  path_instructions:
+    - path: "**"
+      instructions: |
+        House rules for every file:
+        - British English in prose, console strings, docs and comments ("normalise", "behaviour"). Identifiers, commands, flags, JSON keys and file paths keep their original form.
+        - Default to no explanatory code comments. Keep the AGPL header on every source file under src/tidal_sync. Flag new comments that restate the code, narrate a test or name an audit finding.
+        - Commits and PR titles are a single Conventional Commits subject line. Do not ask for commit bodies or AI attribution trailers.
+        - Weigh structural regressions above style: broken layer boundaries, duplicated write paths, guards placed after a write, silent failure on an incomplete read, and tests that would pass with the feature removed.
+        - Verify the claimed failure mechanism against the real parser, CLI or code path before posting. If a mechanism cannot be shown on the diff at head, mark the finding unverified instead of asserting a defect.
+        - Rate-limit notices and status messages are not findings. Resolve a thread when agreeing with the author's disposition.
+
+    - path: "src/tidal_sync/cli*.py"
+      instructions: |
+        The CLI layer handles argument parsing, prompts, confirmation rail, exit codes and output. The ten-id rail and the unblock prompt sit before execute_apply; --force skips prompts, never safety invariants. --dry-run must issue zero Tidal writes. Catch TidalAuthenticationError and TidalSyncError into a clean typer.Exit(1) rather than a traceback. Shared CLI values live in cli_shared.py, never imported from cli.py. Flag any command that reports success without checking whether the underlying read or write completed.
+
+    - path: "src/tidal_sync/engine/**"
+      instructions: |
+        The engine layer handles orchestration, network access and file I/O. Dependencies point downward only, so engine modules must never import the CLI layer. plan_apply owns classification, execute_apply is the single apply write leaf, and an incomplete subscription union must produce zero unblock candidates. Every Tidal call goes through network.execute_network behind GlobalTidalGate, which extends a shared backoff window on 429 or 403. In folders.py the raw V2 calls require browser headers and an empty body with Content-Length: 0; changing them against a real account cannot be caught by unit tests. upload_recovery must keep 403/404 and ObjectNotFound distinct from auth, rate-limit and transport errors.
+
+    - path: "src/tidal_sync/domain/**"
+      instructions: |
+        Pure types and validation. No I/O, no Tidal calls, no logging side effects, and no imports from other tidal_sync packages. Pydantic models normalise legacy CSV shapes into canonical snake_case fields and drop malformed rows rather than halting a batch.
+
+    - path: "src/tidal_sync/auth.py"
+      instructions: |
+        Token security. Profile names must match the strict regex before reaching a path under ~/.tidal_sync. Token files are created with mode 0o600 from the moment they are opened, one Tidal account cannot be bound to two profiles, and secure_delete_token zero-fills and verifies the file before deleting it. Flag any path that widens permissions, skips validation, or leaves a token in a traceback or log.
+
+    - path: "src/tidal_sync/infrastructure/**"
+      instructions: |
+        Telemetry. setup_audit_logging writes JSONL with rotation and retention. json_formatter pre-serialises records into log extra to bypass loguru template injection when track names are untrusted, and redact scrubs session ids, bearer tokens and token fields before anything reaches disk. Flag any new log field carrying raw credentials or untrusted text into a format string.
+
+    - path: "tests/**"
+      instructions: |
+        Tests assert observable behaviour through the real CLI or engine, faking only the network boundary. A regression test must fail when the behaviour it guards is removed. Give fixtures real values for the field under test, never null it out, and confirm the assertion rejects a plausible wrong output. Live tests are marked live or write and excluded by default with -m "not live"; never add live-account or write-marked cases to a PR-triggered CI path. Check that new code paths have a focused test that would fail on the pre-fix behaviour.
+
+    - path: "docs/**"
+      instructions: |
+        Review docs for accuracy against the code, not style alone. Every command, flag, default and ceiling named in a guide must match cli.py, cli_blocklist.py and the engine. Report successful, empty and failed work honestly; do not claim a command preserves data unless the code checks the result. British English throughout, with identifiers, commands and JSON keys left unchanged.
+
+    - path: "README.md"
+      instructions: |
+        Keep the command list, Python version, packaging commands and licence statements aligned with pyproject.toml and the CLI. Do not claim clear is the only command that changes a Tidal account. Import, curation commands and non-preview blocklist apply also write. Correct the Windows entry point to python -m tidal_sync.cli or the installed tidal-sync script; -m tidal-sync and -m tidal_sync do not work.
+
+    - path: ".github/workflows/**"
+      instructions: |
+        CI runs ruff check src tests, ruff format --check src tests, pytest -q and mypy src across Python 3.12, 3.13 and 3.14. live-tests.yml must stay workflow_dispatch only, with the live environment restricted to main and a required reviewer; any push, pull_request or schedule trigger would expose the token to forks. Pin action majors to current releases and keep double quotes around shell variables that need expansion.
+
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: true
+
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+    description:
+      mode: "off"
+    title:
+      mode: "warning"
+      requirements: "A single Conventional Commits subject line: type(scope): summary, in British English, imperative mood, lower case after the colon, no trailing full stop."
+    issue_assessment:
+      mode: "warning"
+
+  tools:
+    ruff:
+      enabled: true
+      config_file: "pyproject.toml"
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    gitleaks:
+      enabled: true
+    languagetool:
+      enabled: true
+      level: "default"
+
+knowledge_base:
+  learnings:
+    scope: "local"
+
+chat:
+  auto_reply: true
+  art: false

@@ -146,9 +146,9 @@ def import_data(
 
 @app.command(name="export")
 def export_all(
-    output_dir: Annotated[Path, typer.Option("--out", "-o", help="Output directory")] = Path(
-        "./exports"
-    ),
+    output_dir: Annotated[
+        Path, typer.Option("--out", "-o", help="New output directory; must not exist yet")
+    ] = Path("./exports"),
     profile: Annotated[
         str, typer.Option("--profile", "-p", help="Which account profile to export from")
     ] = "default",
@@ -159,10 +159,21 @@ def export_all(
     Generates a categorised folder structure for playlists, liked tracks,
     albums, and followed artists at the specified output path.
 
+    The default is ./exports for a first run. A repeat export requires a new
+    --out path; an existing directory or file is refused before authentication.
+
     Args:
-        output_dir (Path): The directory where the backup will be stored.
+        output_dir (Path): The new directory where the backup will be stored.
         profile (str): The authentication profile to export from.
     """
+    try:
+        output_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as e:
+        console.print(
+            f"[bold red]Output directory already exists: {output_dir}. "
+            "Choose a new --out path.[/bold red]"
+        )
+        raise typer.Exit(1) from e
 
     report = ExportReport(root=output_dir)
 

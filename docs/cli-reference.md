@@ -135,7 +135,7 @@ Backs up the entire Tidal library to local CSV files. It produces a categorised 
 
 **Options**
 
-* `--out`, `-o` DIR: Output directory for the backup. Default: `./exports`.
+* `--out`, `-o` DIR: New output directory for the backup; must not exist yet. Default: `./exports` for the first run. A repeat export needs a new `--out` path.
 * `--profile`, `-p` NAME: Which account profile to export from. Default: `default`.
 
 **Example**

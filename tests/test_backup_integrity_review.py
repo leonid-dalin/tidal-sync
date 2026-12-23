@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace as Record
 from typing import Any
@@ -168,30 +169,38 @@ def manifest(where: Path) -> dict[str, Any]:
 def test_interrupted_publish_refuses_restore_before_account_writes(
     isolated: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    where = isolated / "interrupted"
-    assert export(Account([playlist("source-old", "Daily", ["71"])]), where).exit_code == 0
-    old_manifest = (where / MANIFEST_NAME).read_bytes()
-    old_csv = (where / "Playlists" / "Daily.csv").read_bytes()
+    original = isolated / "original"
+    assert export(Account([playlist("source-old", "Daily", ["71"])]), original).exit_code == 0
+    old_manifest = (original / MANIFEST_NAME).read_bytes()
+    old_csv = (original / "Playlists" / "Daily.csv").read_bytes()
+
+    interrupted = isolated / "interrupted"
     real_replace = os.replace
 
     def fail_publish(src: Any, dest: Any) -> Any:
-        if dest == where / MANIFEST_NAME:
+        if dest == interrupted / MANIFEST_NAME:
             raise OSError("fixture: manifest rename refused")
         return real_replace(src, dest)
 
     with monkeypatch.context() as mp:
         mp.setattr(os, "replace", fail_publish)
-        interrupted = export(Account([playlist("source-new", "Daily", ["81"])]), where)
+        incomplete = export(Account([playlist("source-new", "Daily", ["81"])]), interrupted)
 
-    assert interrupted.exit_code == 1
-    assert (where / MANIFEST_NAME).read_bytes() == old_manifest
-    assert (where / "Playlists" / "Daily.csv").read_bytes() != old_csv
+    assert incomplete.exit_code == 1
+    assert not (interrupted / MANIFEST_NAME).exists()
+    assert (interrupted / "Playlists" / "Daily.csv").read_bytes() != old_csv
+    (interrupted / MANIFEST_NAME).write_bytes(old_manifest)
 
     dest = Account()
-    result = restore(dest, where)
+    result = restore(dest, interrupted)
     assert result.exit_code == 1, result.output
     assert "do not match the run record" in " ".join(result.output.split())
     assert dest.writes == []
+    assert (original / "Playlists" / "Daily.csv").read_bytes() == old_csv
+
+    intact = Account()
+    assert restore(intact, original).exit_code == 0
+    assert intact.snapshot() == [("Daily", "-", ["71"])]
 
 
 @pytest.mark.parametrize("subject", ["blocked", "folders"])
@@ -327,16 +336,19 @@ def test_restore_refuses_when_a_second_export_lands_after_validation(
     verify = importer._verify_manifest_files
 
     def verify_then_publish(base: Path, entries: list[Any]) -> list[str]:
-        from concurrent.futures import ThreadPoolExecutor
-
         problems = verify(base, entries)
         assert not problems
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            published = pool.submit(
-                export, Account([playlist("source-new", "Daily", ["81"])]), where
-            ).result(timeout=15)
-        assert published.exit_code == 0
-        return problems
+        csv = base / "Playlists" / "Daily.csv"
+        csv.write_bytes(
+            b"\xef\xbb\xbftrack_name,artist_name,album_name,isrc,tidal_id\r\n"
+            b"Track 81,Artist,Album,,81\r\n"
+        )
+        record = json.loads((base / MANIFEST_NAME).read_text(encoding="utf-8"))
+        record["files"][0]["playlist_id"] = "source-new"
+        record["files"][0]["sha256"] = hashlib.sha256(csv.read_bytes()).hexdigest()
+
+        (base / MANIFEST_NAME).write_text(json.dumps(record), encoding="utf-8")
+        return []
 
     dest = Account()
     with monkeypatch.context() as mp:
@@ -348,8 +360,10 @@ def test_restore_refuses_when_a_second_export_lands_after_validation(
     assert dest.writes == []
     assert manifest(where)["files"][0]["playlist_id"] == "source-new"
 
+    fresh_dir = isolated / "new-run"
+    assert export(Account([playlist("source-new", "Daily", ["81"])]), fresh_dir).exit_code == 0
     fresh = Account()
-    assert restore(fresh, where).exit_code == 0
+    assert restore(fresh, fresh_dir).exit_code == 0
     assert fresh.snapshot() == [("Daily", "-", ["81"])]
     assert "source:source-new" in fresh.playlist_list[0].description
 
@@ -370,11 +384,174 @@ def test_retry_with_out_of_order_destination_is_refused(isolated: Path) -> None:
 
 def test_incomplete_export_message_names_only_this_runs_files(isolated: Path) -> None:
     where = isolated / "mixed"
-    assert export(Account([playlist("source-old", "Daily", ["71"])]), where).exit_code == 0
-    old_csv = (where / "Playlists" / "Daily.csv").read_bytes()
-
     result = export(Account([playlist("source-new", "Daily", ["81"])], songs=failed), where)
     assert result.exit_code == 1, result.output
-    assert (where / "Playlists" / "Daily.csv").read_bytes() != old_csv
+    assert "Playlists/Daily.csv" in result.output
+    assert (where / "Playlists" / "Daily.csv").exists()
     assert "Earlier CSVs were left untouched." not in result.output
     assert "Files written by this run are listed above" in result.output
+
+
+def test_export_refuses_existing_empty_directory_before_auth(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = isolated / "empty-dir"
+    where.mkdir()
+    calls: list[str] = []
+    monkeypatch.setattr(cli, "get_session", lambda profile="default": calls.append(profile))
+
+    result = runner.invoke(cli.app, ["export", "--out", str(where)])
+
+    flat = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "Output directory already exists" in flat
+    assert str(where) in flat.replace(" ", "")
+    assert "Choose a new --out path." in flat
+    assert calls == []
+    assert list(where.iterdir()) == []
+
+
+def test_export_refuses_existing_regular_file_before_auth(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = isolated / "regular-file"
+    where.write_bytes(b"do not touch")
+    calls: list[str] = []
+    monkeypatch.setattr(cli, "get_session", lambda profile="default": calls.append(profile))
+
+    result = runner.invoke(cli.app, ["export", "--out", str(where)])
+
+    flat = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "Output directory already exists" in flat
+    assert str(where) in flat.replace(" ", "")
+    assert calls == []
+    assert where.read_bytes() == b"do not touch"
+
+
+def test_export_refuses_existing_backup_without_changing_bytes(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = isolated / "backup"
+    assert export(Account([playlist("winner-src", "Daily", ["71"])]), where).exit_code == 0
+    before = {p.relative_to(where): p.read_bytes() for p in where.rglob("*") if p.is_file()}
+    calls: list[str] = []
+    monkeypatch.setattr(cli, "get_session", lambda profile="default": calls.append(profile))
+
+    result = runner.invoke(cli.app, ["export", "--out", str(where), "--profile", "default"])
+
+    assert result.exit_code == 1, result.output
+    assert "Choose a new --out path." in " ".join(result.output.split())
+    assert calls == []
+    assert before == {p.relative_to(where): p.read_bytes() for p in where.rglob("*") if p.is_file()}
+
+
+_RACE_BOOTSTRAP = """
+import sys, time
+from pathlib import Path
+from unittest.mock import patch
+from typer.testing import CliRunner
+from tidal_sync import cli
+from test_backup_integrity_review import Account, playlist
+
+role, out_arg, ready, resume, auth = sys.argv[1:6]
+out, ready, resume, auth = Path(out_arg), Path(ready), Path(resume), Path(auth)
+track = '71' if role == 'winner' else '81'
+source = 'winner-src' if role == 'winner' else 'loser-src'
+account = Account([playlist(source, 'Daily', [track])])
+
+def get_session(profile='default'):
+    if role == 'winner':
+        ready.write_text('claimed')
+        while not resume.exists():
+            time.sleep(0.02)
+    else:
+        auth.write_text('authenticated')
+    return account.as_session()
+
+with patch.object(cli, 'get_session', get_session):
+    result = CliRunner().invoke(cli.app, ['export', '--out', str(out)])
+sys.stdout.write(result.output or '')
+raise SystemExit(result.exit_code)
+"""
+
+
+def test_two_process_race_claims_output_once(isolated: Path) -> None:
+    import subprocess
+    import sys
+
+    out = isolated / "race"
+    ready = isolated / "claimed"
+    resume = isolated / "resume"
+    auth = isolated / "loser-auth"
+    env = os.environ.copy()
+    src = str(Path(__file__).resolve().parent.parent / "src")
+    tests = str(Path(__file__).resolve().parent)
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (src, tests, env.get("PYTHONPATH")) if part
+    )
+
+    winner = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _RACE_BOOTSTRAP,
+            "winner",
+            str(out),
+            str(ready),
+            str(resume),
+            str(auth),
+        ],
+        cwd=isolated,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    claim_failed = False
+    loser: subprocess.CompletedProcess[str] | None = None
+    try:
+        deadline = time.monotonic() + 15
+        while not ready.exists() and winner.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not ready.exists():
+            claim_failed = True
+        else:
+            loser = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    _RACE_BOOTSTRAP,
+                    "loser",
+                    str(out),
+                    str(ready),
+                    str(resume),
+                    str(auth),
+                ],
+                cwd=isolated,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert loser.returncode == 1, loser.stdout + loser.stderr
+            assert "Output directory already exists" in " ".join(loser.stdout.split())
+            assert not auth.exists(), "loser reached authentication"
+            assert not (out / MANIFEST_NAME).exists()
+            assert list(out.rglob("*.csv")) == []
+    finally:
+        resume.write_text("go")
+        winner_out, winner_err = winner.communicate(timeout=30)
+
+    assert not claim_failed and loser is not None, (
+        f"winner did not claim the directory (exit {winner.returncode}): {winner_out} {winner_err}"
+    )
+    assert ready.exists(), f"winner did not claim the directory: {winner_out} {winner_err}"
+    assert winner.returncode == 0, winner_out + winner_err
+    entries = [e for e in manifest(out)["files"] if e["kind"] == "playlist"]
+    assert [e["playlist_id"] for e in entries] == ["winner-src"]
+    assert "81" not in (out / "Playlists" / "Daily.csv").read_text(encoding="utf-8-sig")
+    dest = Account()
+    assert restore(dest, out).exit_code == 0
+    assert dest.snapshot() == [("Daily", "-", ["71"])]
+    assert "source:winner-src" in dest.playlist_list[0].description

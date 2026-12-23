@@ -124,29 +124,33 @@ def manifest_for(where: Path) -> dict[str, Any]:
 
 
 def test_failed_category_exits_one_and_keeps_earlier_backup(io_setup: Path) -> None:
-    where = io_setup / "repeat"
+    first_dir = io_setup / "first"
+    second_dir = io_setup / "second"
     pl = Record(id="100", name="Daily", tracks=lambda: [track("11")])
-    first = export(source_session(lambda: [pl], songs=lambda: [track("21")]), where)
+    first = export(source_session(lambda: [pl], songs=lambda: [track("21")]), first_dir)
     assert first.exit_code == 0, first.output
-    assert read_ids(where / "Liked Songs.csv") == ["21"]
-    assert read_ids(where / "Playlists" / "Daily.csv") == ["11"]
-    first_manifest = manifest_for(where)
+    assert read_ids(first_dir / "Liked Songs.csv") == ["21"]
+    assert read_ids(first_dir / "Playlists" / "Daily.csv") == ["11"]
+    first_manifest = manifest_for(first_dir)
     assert first_manifest["status"] == "complete"
     assert sorted(entry["path"] for entry in first_manifest["files"]) == [
         "Liked Songs.csv",
         "Playlists/Daily.csv",
     ]
+    first_bytes = {p.relative_to(first_dir): p.read_bytes() for p in first_dir.rglob("*.csv")}
 
     def fail_listing() -> Any:
         raise RuntimeError("fixture: read unavailable")
 
-    second = export(source_session(lambda: [], songs=fail_listing), where)
+    second = export(source_session(lambda: [], songs=fail_listing), second_dir)
     assert second.exit_code == 1, second.output
     assert "Export incomplete" in second.output
     assert "Liked Songs: fixture: read unavailable" in second.output
-    assert read_ids(where / "Liked Songs.csv") == ["21"]
-    assert read_ids(where / "Playlists" / "Daily.csv") == ["11"]
-    second_manifest = manifest_for(where)
+    assert first_bytes == {
+        p.relative_to(first_dir): p.read_bytes() for p in first_dir.rglob("*.csv")
+    }
+    assert manifest_for(first_dir)["status"] == "complete"
+    second_manifest = manifest_for(second_dir)
     assert second_manifest["status"] == "incomplete"
     assert second_manifest["files"] == []
     assert "Liked Songs" not in second_manifest["empty"]
